@@ -38,6 +38,8 @@ import WishlistPage from './pages/account/WishlistPage/WishlistPage';
 import AdminDashboardPage from './pages/admin/AdminDashboardPage/AdminDashboardPage';
 import AdminProductsPage from './pages/admin/AdminProductsPage/AdminProductsPage';
 import AdminOrdersPage from './pages/admin/AdminOrdersPage/AdminOrdersPage';
+import AdminInventoryPage from './pages/admin/AdminInventoryPage/AdminInventoryPage';
+import AdminReviewsPage from './pages/admin/AdminReviewsPage/AdminReviewsPage';
 
 export default function AppRoutes() {
   return (
@@ -81,14 +83,14 @@ export default function AppRoutes() {
         </Route>
       </Route>
 
-      {/* 2. Separate Admin Dashboard Routes */}
+      {/* 2. Admin Dashboard & Back-Office Routes */}
       <Route path="/admin" element={<AdminLayout />}>
         <Route index element={<AdminDashboardPage />} />
         <Route path="products" element={<AdminProductsPage />} />
-        <Route path="inventory" element={<AdminProductsPage />} />
+        <Route path="inventory" element={<AdminInventoryPage />} />
         <Route path="orders" element={<AdminOrdersPage />} />
         <Route path="shipping" element={<AdminOrdersPage />} />
-        <Route path="reviews" element={<AdminDashboardPage />} />
+        <Route path="reviews" element={<AdminReviewsPage />} />
       </Route>
 
       {/* Catch-all 404 Route */}

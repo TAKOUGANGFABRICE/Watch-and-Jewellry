@@ -47,6 +47,9 @@ class User(AbstractBaseUser, PermissionsMixin, BaseModel):
     ROLE_CHOICES = (
         ('CUSTOMER', 'Customer'),
         ('STORE_MANAGER', 'Store Manager'),
+        ('INVENTORY_MANAGER', 'Inventory Manager'),
+        ('ORDER_MANAGER', 'Order Manager'),
+        ('CUSTOMER_SUPPORT', 'Customer Support'),
         ('FULFILLMENT_STAFF', 'Fulfillment & Logistics Staff'),
         ('SUPERADMIN', 'Super Administrator'),
     )

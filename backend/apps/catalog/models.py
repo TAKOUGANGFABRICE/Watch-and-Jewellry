@@ -27,6 +27,7 @@ class Department(BaseModel):
 class Category(BaseModel):
     """Categories organized by department."""
     department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='categories')
+    parent = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True, related_name='subcategories')
     name = models.CharField(max_length=100)
     slug = models.SlugField(max_length=120, unique=True, db_index=True)
     description = models.TextField(blank=True)
@@ -63,6 +64,21 @@ class Product(BaseModel):
     short_description = models.CharField(max_length=500, blank=True)
     description = models.TextField()
     base_price = models.DecimalField(max_digits=12, decimal_places=2, help_text="Base price in FCFA (XAF)")
+    discount_price = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Discounted price in FCFA (XAF)"
+    )
+    gender = models.CharField(
+        max_length=20,
+        choices=(('MEN', 'Men'), ('WOMEN', 'Women'), ('UNISEX', 'Unisex')),
+        default='UNISEX',
+        blank=True
+    )
+    material = models.CharField(max_length=150, blank=True)
+    colour = models.CharField(max_length=100, blank=True)
     is_featured = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
 

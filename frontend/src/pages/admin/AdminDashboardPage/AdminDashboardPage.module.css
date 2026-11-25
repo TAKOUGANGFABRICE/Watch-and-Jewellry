@@ -112,3 +112,141 @@
   }
 }
 
+
+/* Admin Toolbar & Filters */
+.toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-md);
+  margin-bottom: var(--space-lg);
+  flex-wrap: wrap;
+}
+
+.searchBox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background-color: var(--color-white);
+  border: 1px solid var(--color-border-grey);
+  border-radius: var(--radius-xs);
+  padding: 6px 12px;
+  min-width: 260px;
+}
+
+.searchInput {
+  border: none;
+  outline: none;
+  font-size: 0.86rem;
+  width: 100%;
+  font-family: var(--font-sans);
+}
+
+.filterGroup {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.selectInput {
+  border: 1px solid var(--color-border-grey);
+  border-radius: var(--radius-xs);
+  padding: 8px 12px;
+  font-size: 0.84rem;
+  background-color: var(--color-white);
+  color: var(--color-charcoal);
+  font-family: var(--font-sans);
+}
+
+/* Modal Dialog */
+.modalOverlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: rgba(0, 0, 0, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: var(--space-md);
+}
+
+.modalContent {
+  background-color: var(--color-white);
+  border-radius: var(--radius-xs);
+  width: 100%;
+  max-width: 520px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modalHeader {
+  padding: var(--space-lg);
+  border-bottom: 1px solid var(--color-border-light);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.modalTitle {
+  font-family: var(--font-serif);
+  font-size: 1.2rem;
+  color: var(--color-charcoal);
+}
+
+.modalBody {
+  padding: var(--space-lg);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.modalFooter {
+  padding: var(--space-md) var(--space-lg);
+  border-top: 1px solid var(--color-border-light);
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-sm);
+  background-color: #FAFAFA;
+}
+
+.formGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.formLabel {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--color-charcoal);
+}
+
+.formInput, .formTextarea {
+  border: 1px solid var(--color-border-grey);
+  border-radius: var(--radius-xs);
+  padding: 8px 12px;
+  font-size: 0.86rem;
+  font-family: var(--font-sans);
+}
+
+.formTextarea {
+  resize: vertical;
+  min-height: 70px;
+}
+
+.dangerBadge {
+  background-color: rgba(211, 47, 47, 0.12);
+  color: var(--color-error);
+}
+
+.warningBadge {
+  background-color: rgba(237, 108, 2, 0.12);
+  color: #c76500;
+}
