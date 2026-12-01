@@ -109,3 +109,30 @@ class CanViewReports(permissions.BasePermission):
             user.is_superuser or
             user.role in ['SUPERADMIN', 'STORE_MANAGER']
         )
+
+
+class CanManagePromotions(permissions.BasePermission):
+    """SuperAdmin, Store Manager and Order Manager can manage coupons & promotions."""
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return False
+        if user.is_superuser or user.role == 'SUPERADMIN':
+            return True
+        if request.method in permissions.SAFE_METHODS:
+            return user.role in STAFF_ROLES
+        return user.role in ['STORE_MANAGER', 'ORDER_MANAGER']
+
+
+class CanManageSettingsAndStaff(permissions.BasePermission):
+    """SuperAdmin and Store Manager can configure store settings; SuperAdmin controls staff roles."""
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return False
+        if user.is_superuser or user.role == 'SUPERADMIN':
+            return True
+        if request.method in permissions.SAFE_METHODS:
+            return user.role in ['STORE_MANAGER']
+        # Store Manager can update store settings, while staff role mutations are restricted in viewset
+        return user.role == 'STORE_MANAGER'

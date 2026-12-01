@@ -89,6 +89,10 @@ class User(AbstractBaseUser, PermissionsMixin, BaseModel):
         return full or (self.email or self.phone or 'Customer')
 
     @property
+    def full_name(self):
+        return self.get_full_name()
+
+    @property
     def is_admin_user(self):
         return self.role in ['STORE_MANAGER', 'SUPERADMIN'] or self.is_superuser
 

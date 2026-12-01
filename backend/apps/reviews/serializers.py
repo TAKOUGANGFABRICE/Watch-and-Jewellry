@@ -5,6 +5,8 @@ from apps.orders.models import Order
 
 class ReviewSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source='product.name', read_only=True)
+    customer_name = serializers.CharField(source='author_name', read_only=True)
+    responded_by_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Review
@@ -13,14 +15,30 @@ class ReviewSerializer(serializers.ModelSerializer):
             'product',
             'product_name',
             'author_name',
+            'customer_name',
             'rating',
             'title',
             'comment',
             'is_verified_purchase',
             'is_approved',
+            'admin_response',
+            'responded_by_name',
+            'responded_at',
             'created_at',
         ]
-        read_only_fields = ['id', 'is_verified_purchase', 'is_approved', 'created_at']
+        read_only_fields = [
+            'id',
+            'is_verified_purchase',
+            'is_approved',
+            'responded_by_name',
+            'responded_at',
+            'created_at',
+        ]
+
+    def get_responded_by_name(self, obj) -> str:
+        if obj.responded_by:
+            return obj.responded_by.get_full_name() or obj.responded_by.email or 'Maison FARÉL'
+        return ''
 
 
 class ReviewCreateSerializer(serializers.ModelSerializer):

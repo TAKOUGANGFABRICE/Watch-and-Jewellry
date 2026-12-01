@@ -17,6 +17,15 @@ class Review(BaseModel):
     comment = models.TextField()
     is_verified_purchase = models.BooleanField(default=False)
     is_approved = models.BooleanField(default=True, help_text="Controlled by store moderation")
+    admin_response = models.TextField(blank=True, help_text="Official Maison FARÉL concierge response")
+    responded_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='review_responses',
+    )
+    responded_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         verbose_name = 'Customer Review'

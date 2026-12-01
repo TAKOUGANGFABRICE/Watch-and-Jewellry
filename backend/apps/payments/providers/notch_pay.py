@@ -58,16 +58,14 @@ class NotchPayProvider(BasePaymentProvider):
         )
 
     def verify_webhook_signature(self, headers: Dict[str, Any], raw_body: bytes) -> bool:
+        from django.conf import settings
         headers_lower = {k.lower(): v for k, v in headers.items()}
         signature = headers_lower.get('x-notch-signature')
+        if not self.hash_key or self.hash_key == 'sample_hash_key':
+            # Allow test mock key only when DEBUG=True
+            return bool(settings.DEBUG and signature)
         if not signature:
-            # If in local dev with sample keys
-            if self.hash_key == 'sample_hash_key':
-                return True
             return False
-
-        if self.hash_key == 'sample_hash_key':
-            return True
 
         try:
             computed_signature = hmac.new(

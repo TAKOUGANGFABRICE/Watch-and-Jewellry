@@ -38,6 +38,44 @@ class StockRecord(BaseModel):
     def is_low_stock(self):
         return self.quantity_available <= self.low_stock_threshold
 
+    @property
+    def total_stock(self):
+        return self.quantity_available + self.quantity_reserved
+
+    @property
+    def stock_status(self):
+        if self.quantity_available <= 0:
+            return 'OUT_OF_STOCK'
+        if self.quantity_available <= self.low_stock_threshold:
+            return 'LOW_STOCK'
+        return 'IN_STOCK'
+
+    @transaction.atomic
+    def apply_adjustment(self, quantity_change: int, movement_type: str = 'ADJUSTMENT', reason: str = "", actor: User = None) -> 'StockRecord':
+        """Concurrency-safe inventory adjustment with strict negative stock prevention."""
+        record = StockRecord.objects.select_for_update().get(pk=self.pk)
+        old_avail = record.quantity_available
+        new_avail = old_avail + quantity_change
+
+        if new_avail < 0:
+            raise ValueError(
+                f"Opération impossible : stock insuffisant ({old_avail} disponible(s), déduction de {abs(quantity_change)} demandée)."
+            )
+
+        record.quantity_available = new_avail
+        record.save(update_fields=['quantity_available', 'updated_at'])
+
+        StockMovementLog.objects.create(
+            variant=self.variant,
+            movement_type=movement_type,
+            quantity_changed=quantity_change,
+            previous_quantity=old_avail,
+            new_quantity=new_avail,
+            reason=reason or f"Mouvement {movement_type}",
+            actor=actor
+        )
+        return record
+
     @transaction.atomic
     def reserve(self, qty: int, reason: str = "Cart reservation", actor: User = None) -> bool:
         """Lock quantity during checkout creation."""
@@ -126,11 +164,14 @@ class StockMovementLog(BaseModel):
     """Audit trail of all inventory events."""
     MOVEMENT_CHOICES = (
         ('INITIAL', 'Initial Stock Entry'),
-        ('RESTOCK', 'Restocked'),
+        ('PURCHASE', 'Stock Purchase / Supplier Inflow'),
+        ('RESTOCK', 'Manual Restocked'),
+        ('ADJUSTMENT', 'Manual Inventory Correction'),
+        ('DAMAGE', 'Damaged / Defective Loss'),
+        ('RETURN', 'Customer Return Restock'),
         ('RESERVE', 'Checkout Reservation'),
         ('RELEASE', 'Reservation Released'),
         ('FULFILL', 'Order Fulfillment'),
-        ('ADJUSTMENT', 'Manual Inventory Correction'),
     )
 
     variant = models.ForeignKey(ProductVariant, on_delete=models.CASCADE, related_name='movement_logs')

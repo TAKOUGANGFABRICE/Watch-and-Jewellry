@@ -1,3 +1,4 @@
+import uuid
 from decimal import Decimal
 from datetime import timedelta
 from django.utils import timezone
@@ -18,23 +19,47 @@ from .permissions import (
     CanManageCustomers,
     CanManagePayments,
     CanViewReports,
+    CanManagePromotions,
+    CanManageSettingsAndStaff,
+    STAFF_ROLES,
 )
 from .serializers import (
     AdminOrderUpdateStatusSerializer,
-    AdminInventoryAdjustSerializer,
+    AdminOrderShipmentActionSerializer,
+    AdminOrderRefundActionSerializer,
+    AdminOrderInternalNoteSerializer,
+    AdminOrderListSerializer,
+    AdminOrderDetailSerializer,
     AdminStockRecordSerializer,
+    AdminStockMovementLogSerializer,
+    AdminStockActionSerializer,
     AdminProductSerializer,
     AdminCategorySerializer,
     AdminCustomerSerializer,
+    AdminCustomerDetailSerializer,
     AdminPaymentSerializer,
+    AdminDeliveryZoneSerializer,
+    AdminShipmentSerializer,
+    AdminStoreSettingsSerializer,
+    AdminStaffSerializer,
 )
+from .analytics import build_analytics_payload, build_export_dataset
+from .exports import build_csv_response, build_xlsx_response
+from apps.core.models import StoreSettings
+from apps.promotions.models import Coupon
+from apps.promotions.serializers import CouponSerializer
 from apps.orders.models import Order, OrderItem, OrderStatusHistory
-from apps.orders.serializers import OrderDetailSerializer, OrderListSerializer
+from apps.orders.serializers import OrderListSerializer
 from apps.inventory.models import StockRecord, StockMovementLog
 from apps.catalog.models import Product, ProductVariant, Category, Department
 from apps.accounts.models import User
-from apps.payments.models import PaymentTransaction
+from apps.payments.models import PaymentTransaction, Refund
+from apps.shipping.models import DeliveryZone, Shipment, City
 
+
+# ============================================================================
+# 1. EXECUTIVE KPI & ANALYTICS OVERVIEW
+# ============================================================================
 
 class AdminDashboardStatsView(views.APIView):
     """
@@ -119,7 +144,7 @@ class AdminDashboardStatsView(views.APIView):
             'product_name'
         ).annotate(
             total_sold=Sum('quantity'),
-            total_revenue=Sum('subtotal')
+            total_revenue=Sum('total_price')
         ).order_by('-total_sold')[:5]
 
         # 8. Recent Orders (Last 5)
@@ -161,6 +186,10 @@ class AdminDashboardStatsView(views.APIView):
             'recent_orders': OrderListSerializer(recent_orders, many=True).data,
         }, status=status.HTTP_200_OK)
 
+
+# ============================================================================
+# 2. PRODUCT MANAGEMENT VIEWSET
+# ============================================================================
 
 class AdminProductViewSet(viewsets.ModelViewSet):
     """
@@ -241,6 +270,10 @@ class AdminProductViewSet(viewsets.ModelViewSet):
         return Response(AdminProductSerializer(product).data, status=status.HTTP_201_CREATED)
 
 
+# ============================================================================
+# 3. CATEGORY MANAGEMENT VIEWSET
+# ============================================================================
+
 class AdminCategoryViewSet(viewsets.ModelViewSet):
     """
     Catalog category management: create, edit, create subcategories and safe delete.
@@ -276,9 +309,14 @@ class AdminCategoryViewSet(viewsets.ModelViewSet):
         return super().destroy(request, *args, **kwargs)
 
 
+# ============================================================================
+# 4. INVENTORY MANAGEMENT VIEWSET & MOVEMENTS AUDIT
+# ============================================================================
+
 class AdminInventoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
-    Real-time inventory ledger and stock level adjustments.
+    Real-time inventory ledger, movement logs, and concurrency-safe adjustments.
+    Supports stock purchases, manual restocks, damaged write-offs and returns.
     """
     permission_classes = [CanManageInventory]
     serializer_class = AdminStockRecordSerializer
@@ -300,48 +338,94 @@ class AdminInventoryViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=True, methods=['post'], url_path='adjust')
     def adjust_stock(self, request, pk=None):
         stock_record = self.get_object()
-        serializer = AdminInventoryAdjustSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
 
-        change = serializer.validated_data['quantity_change']
-        reason = serializer.validated_data['reason']
+        # 1. Check for typed action payload (PURCHASE, RESTOCK, RETURN, DAMAGE, ADJUSTMENT)
+        if 'action_type' in request.data:
+            serializer = AdminStockActionSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            action_type = serializer.validated_data['action_type']
+            qty = serializer.validated_data['quantity']
+            reason = serializer.validated_data['reason']
 
-        with transaction.atomic():
-            old_qty = stock_record.quantity_available
-            new_qty = max(0, old_qty + change)
-            stock_record.quantity_available = new_qty
-            stock_record.save(update_fields=['quantity_available', 'updated_at'])
+            if action_type in ['PURCHASE', 'RESTOCK', 'RETURN']:
+                change = qty
+            elif action_type == 'DAMAGE':
+                change = -qty
+            else:  # ADJUSTMENT
+                change = qty if request.data.get('is_addition', True) else -qty
+        else:
+            # Fallback legacy format
+            change = int(request.data.get('quantity_change', 0))
+            reason = request.data.get('reason', 'Ajustement manuel inventaire')
+            action_type = 'RESTOCK' if change > 0 else 'DAMAGE'
 
-            StockMovementLog.objects.create(
-                variant=stock_record.variant,
-                movement_type='ADJUSTMENT' if change >= 0 else 'CORRECTION',
-                quantity_changed=change,
-                previous_quantity=old_qty,
-                new_quantity=new_qty,
+        try:
+            updated_record = stock_record.apply_adjustment(
+                quantity_change=change,
+                movement_type=action_type,
                 reason=reason,
-                actor=request.user,
+                actor=request.user
             )
+        except ValueError as e:
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
         return Response({
-            'message': f"Stock ajusté pour {stock_record.variant.sku}. Nouveau disponible: {new_qty}",
-            'stock_record': AdminStockRecordSerializer(stock_record).data,
+            'message': f"Mouvement '{action_type}' ({change:+d}) enregistré avec succès pour {stock_record.variant.sku}.",
+            'stock_record': AdminStockRecordSerializer(updated_record).data,
         }, status=status.HTTP_200_OK)
 
+    @action(detail=True, methods=['get'], url_path='movements')
+    def movements(self, request, pk=None):
+        stock_record = self.get_object()
+        logs = StockMovementLog.objects.filter(variant=stock_record.variant).order_by('-created_at')[:50]
+        return Response(AdminStockMovementLogSerializer(logs, many=True).data, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path='all-movements')
+    def all_movements(self, request):
+        logs = StockMovementLog.objects.all().select_related('variant', 'variant__product', 'actor').order_by('-created_at')
+        movement_type = request.query_params.get('type')
+        if movement_type:
+            logs = logs.filter(movement_type=movement_type)
+        search = request.query_params.get('search')
+        if search:
+            logs = logs.filter(
+                Q(variant__sku__icontains=search) |
+                Q(variant__product__name__icontains=search) |
+                Q(reason__icontains=search)
+            )
+        return Response(AdminStockMovementLogSerializer(logs[:100], many=True).data, status=status.HTTP_200_OK)
+
+
+# ============================================================================
+# 5. ORDER MANAGEMENT VIEWSET (DETAILS, SHIPMENTS, REFUNDS & NOTES)
+# ============================================================================
 
 class AdminOrderViewSet(viewsets.ModelViewSet):
     """
     Comprehensive staff management for customer orders.
-    Supports status updates, dispatch tracking, and cancellations with stock release.
+    Supports full order details, dispatch tracking, shipment assignments, internal notes, and refunds.
     """
     permission_classes = [CanManageOrders]
     lookup_field = 'order_number'
 
     def get_queryset(self):
-        qs = Order.objects.all().prefetch_related('items', 'status_history').select_related('shipping_address')
+        qs = Order.objects.all().prefetch_related(
+            'items',
+            'items__variant',
+            'payments',
+            'status_history',
+            'status_history__changed_by',
+            'refunds',
+            'refunds__processed_by',
+        ).select_related('shipping_address', 'shipment')
 
         status_param = self.request.query_params.get('fulfillment_status')
         if status_param:
             qs = qs.filter(fulfillment_status=status_param)
+
+        payment_param = self.request.query_params.get('payment_status')
+        if payment_param:
+            qs = qs.filter(payment_status=payment_param)
 
         city_param = self.request.query_params.get('city')
         if city_param:
@@ -352,15 +436,16 @@ class AdminOrderViewSet(viewsets.ModelViewSet):
             qs = qs.filter(
                 Q(order_number__icontains=search) |
                 Q(customer_name__icontains=search) |
-                Q(customer_phone__icontains=search)
+                Q(customer_phone__icontains=search) |
+                Q(tracking_number__icontains=search)
             )
 
         return qs.order_by('-created_at')
 
     def get_serializer_class(self):
         if self.action == 'retrieve':
-            return OrderDetailSerializer
-        return OrderListSerializer
+            return AdminOrderDetailSerializer
+        return AdminOrderListSerializer
 
     @action(detail=True, methods=['post'], url_path='update-status')
     def update_status(self, request, order_number=None):
@@ -375,7 +460,6 @@ class AdminOrderViewSet(viewsets.ModelViewSet):
             old_status = order.fulfillment_status
             order.fulfillment_status = new_fulfillment
 
-            # If order is cancelled, release reserved stock
             if new_fulfillment == 'CANCELLED' and old_status != 'CANCELLED':
                 order.order_status = 'CANCELLED'
                 for item in order.items.all():
@@ -387,10 +471,14 @@ class AdminOrderViewSet(viewsets.ModelViewSet):
                         )
             elif new_fulfillment == 'DELIVERED':
                 order.order_status = 'DELIVERED'
+                order.delivered_at = timezone.now()
+            elif new_fulfillment in ['DISPATCHED_TO_AGENCY', 'OUT_FOR_DELIVERY']:
+                order.order_status = 'SHIPPED'
+            elif new_fulfillment == 'PROCESSING' and order.order_status not in ['PAID', 'CANCELLED', 'REFUNDED']:
+                order.order_status = 'PROCESSING'
 
-            order.save(update_fields=['fulfillment_status', 'order_status', 'updated_at'])
+            order.save(update_fields=['fulfillment_status', 'order_status', 'delivered_at', 'updated_at'])
 
-            # Log audit trail
             OrderStatusHistory.objects.create(
                 order=order,
                 status=new_fulfillment,
@@ -400,16 +488,182 @@ class AdminOrderViewSet(viewsets.ModelViewSet):
 
         return Response({
             'message': f"Statut de la commande {order.order_number} mis à jour.",
-            'order': OrderDetailSerializer(order).data,
+            'order': AdminOrderDetailSerializer(order).data,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='cancel')
+    def cancel_order(self, request, order_number=None):
+        """Explicitly cancels an order and atomically releases any reserved stock."""
+        order = self.get_object()
+        if order.order_status == 'CANCELLED' or order.fulfillment_status == 'CANCELLED':
+            return Response(
+                {'error': "Cette commande est déjà annulée."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        reason = request.data.get('reason') or "Annulation de commande par le staff."
+        with transaction.atomic():
+            order.order_status = 'CANCELLED'
+            order.fulfillment_status = 'CANCELLED'
+            order.save(update_fields=['order_status', 'fulfillment_status', 'updated_at'])
+
+            for item in order.items.all():
+                if item.variant and hasattr(item.variant, 'stock_record'):
+                    item.variant.stock_record.release(
+                        qty=item.quantity,
+                        reason=f"Annulation commande {order.order_number} : {reason}",
+                        actor=request.user,
+                    )
+
+            OrderStatusHistory.objects.create(
+                order=order,
+                status='CANCELLED',
+                comment=reason,
+                changed_by=request.user,
+            )
+
+        return Response({
+            'message': f"Commande {order.order_number} annulée et stock libéré.",
+            'order': AdminOrderDetailSerializer(order).data,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='record-shipment')
+    def record_shipment(self, request, order_number=None):
+        """Assigns carrier and tracking information to the order."""
+        order = self.get_object()
+        serializer = AdminOrderShipmentActionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        carrier = serializer.validated_data['carrier']
+        tracking = serializer.validated_data.get('tracking_number') or f"FRL-TRK-{order.order_number}-{uuid.uuid4().hex[:6].upper()}"
+        notes = serializer.validated_data.get('notes', '')
+
+        with transaction.atomic():
+            order.carrier_name = carrier
+            order.tracking_number = tracking
+            order.shipped_at = timezone.now()
+
+            # Advance fulfillment status if currently unfulfilled/processing
+            if order.fulfillment_status in ['UNFULFILLED', 'PROCESSING']:
+                order.fulfillment_status = 'OUT_FOR_DELIVERY' if 'coursier' in carrier.lower() else 'DISPATCHED_TO_AGENCY'
+
+            order.save(update_fields=['carrier_name', 'tracking_number', 'shipped_at', 'fulfillment_status', 'updated_at'])
+
+            # Create or update Shipment model
+            Shipment.objects.update_or_create(
+                order=order,
+                defaults={
+                    'tracking_number': tracking,
+                    'carrier': carrier,
+                    'destination_city': order.shipping_address.city if hasattr(order, 'shipping_address') else 'Douala',
+                    'destination_quarter': order.shipping_address.neighborhood if hasattr(order, 'shipping_address') else '',
+                    'destination_address': order.shipping_address.landmark if hasattr(order, 'shipping_address') else '',
+                    'status': 'DISPATCHED',
+                    'dispatch_date': timezone.now(),
+                    'notes': notes,
+                }
+            )
+
+            OrderStatusHistory.objects.create(
+                order=order,
+                status=order.fulfillment_status,
+                comment=f"Colis expédié via {carrier} (Numéro de suivi: {tracking}). {notes}".strip(),
+                changed_by=request.user,
+            )
+
+        return Response({
+            'message': f"Expédition enregistrée pour la commande {order.order_number}.",
+            'order': AdminOrderDetailSerializer(order).data,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='record-refund')
+    def record_refund(self, request, order_number=None):
+        """Processes and records a financial refund for an order."""
+        order = self.get_object()
+        serializer = AdminOrderRefundActionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        amount = serializer.validated_data['amount']
+        reason = serializer.validated_data['reason']
+        notes = serializer.validated_data.get('notes', '')
+
+        # Locate latest payment transaction or create fallback
+        payment_txn = order.payments.filter(status='SUCCESSFUL').first() or order.payments.first()
+        if not payment_txn:
+            payment_txn = PaymentTransaction.objects.create(
+                order=order,
+                transaction_reference=f"TXN-SETTLE-{order.order_number}",
+                amount=amount,
+                status='SUCCESSFUL',
+                provider='CASH_ON_DELIVERY',
+            )
+
+        with transaction.atomic():
+            refund_ref = f"RFD-{order.order_number}-{uuid.uuid4().hex[:6].upper()}"
+            Refund.objects.create(
+                order=order,
+                payment_transaction=payment_txn,
+                refund_reference=refund_ref,
+                amount=amount,
+                currency=order.currency,
+                reason=reason,
+                status='COMPLETED',
+                processed_by=request.user,
+                notes=notes,
+            )
+
+            order.payment_status = 'REFUNDED'
+            order.order_status = 'REFUNDED'
+            order.save(update_fields=['payment_status', 'order_status', 'updated_at'])
+
+            OrderStatusHistory.objects.create(
+                order=order,
+                status='REFUNDED',
+                comment=f"Remboursement de {amount} FCFA effectué ({refund_ref}). Motif : {reason}",
+                changed_by=request.user,
+            )
+
+        return Response({
+            'message': f"Remboursement de {amount} FCFA validé pour la commande {order.order_number}.",
+            'order': AdminOrderDetailSerializer(order).data,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='add-note')
+    def add_note(self, request, order_number=None):
+        """Appends internal staff notes to the order."""
+        order = self.get_object()
+        serializer = AdminOrderInternalNoteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        author = request.user.get_full_name() or request.user.email or 'Staff'
+        timestamp = timezone.now().strftime('%d/%m/%Y %H:%M')
+        new_entry = f"[{timestamp} • {author}] : {serializer.validated_data['note']}"
+
+        existing = order.internal_notes.strip()
+        order.internal_notes = f"{existing}\n{new_entry}" if existing else new_entry
+        order.save(update_fields=['internal_notes', 'updated_at'])
+
+        return Response({
+            'message': "Note interne ajoutée au dossier client.",
+            'internal_notes': order.internal_notes,
+            'order': AdminOrderDetailSerializer(order).data,
         }, status=status.HTTP_200_OK)
 
 
+# ============================================================================
+# 6. CUSTOMER MANAGEMENT VIEWSET
+# ============================================================================
+
 class AdminCustomerViewSet(viewsets.ReadOnlyModelViewSet):
     """
-    Staff customer directory and profile history.
+    Staff customer directory, detailed profiles, order histories and account toggling.
     """
     permission_classes = [CanManageCustomers]
-    serializer_class = AdminCustomerSerializer
+
+    def get_serializer_class(self):
+        if self.action == 'retrieve':
+            return AdminCustomerDetailSerializer
+        return AdminCustomerSerializer
 
     def get_queryset(self):
         qs = User.objects.filter(role='CUSTOMER').prefetch_related('orders', 'addresses').order_by('-created_at')
@@ -423,6 +677,108 @@ class AdminCustomerViewSet(viewsets.ReadOnlyModelViewSet):
             )
         return qs
 
+    @action(detail=True, methods=['post'], url_path='toggle-status')
+    def toggle_status(self, request, pk=None):
+        customer = self.get_object()
+        customer.is_active = not customer.is_active
+        customer.save(update_fields=['is_active', 'updated_at'])
+        state = "activé" if customer.is_active else "suspendu"
+        return Response({
+            'message': f"Le compte client de {customer.get_full_name() or customer.email} a été {state}.",
+            'is_active': customer.is_active,
+        }, status=status.HTTP_200_OK)
+
+
+# ============================================================================
+# 7. DELIVERY ZONES & SHIPMENTS VIEWSETS
+# ============================================================================
+
+class AdminDeliveryZoneViewSet(viewsets.ModelViewSet):
+    """
+    Delivery zones management (Douala, Yaoundé, Buea, etc.) with neighbourhood configuration.
+    """
+    permission_classes = [CanManageOrders]
+    serializer_class = AdminDeliveryZoneSerializer
+    pagination_class = None
+    queryset = DeliveryZone.objects.all().select_related('city').order_by('city__name', 'name')
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        city_param = self.request.query_params.get('city')
+        if city_param:
+            qs = qs.filter(Q(city__name__icontains=city_param) | Q(city__id=city_param))
+        return qs
+
+
+class AdminShipmentViewSet(viewsets.ModelViewSet):
+    """
+    Shipment tracker and courier assignments.
+    """
+    permission_classes = [CanManageOrders]
+    serializer_class = AdminShipmentSerializer
+    pagination_class = None
+    queryset = Shipment.objects.all().select_related('order').order_by('-created_at')
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        status_param = self.request.query_params.get('status')
+        if status_param:
+            qs = qs.filter(status=status_param)
+        search = self.request.query_params.get('search')
+        if search:
+            qs = qs.filter(
+                Q(tracking_number__icontains=search) |
+                Q(carrier__icontains=search) |
+                Q(order__order_number__icontains=search) |
+                Q(destination_city__icontains=search)
+            )
+        return qs
+
+    @action(detail=True, methods=['post'], url_path='update-status')
+    def update_status(self, request, pk=None):
+        shipment = self.get_object()
+        new_status = request.data.get('status')
+        notes = request.data.get('notes', '')
+
+        valid_statuses = [c[0] for c in Shipment.STATUS_CHOICES]
+        if not new_status or new_status not in valid_statuses:
+            return Response(
+                {'error': f"Statut invalide. Choix autorisés : {', '.join(valid_statuses)}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            shipment.status = new_status
+            if notes:
+                shipment.notes = f"{shipment.notes}\n[{timezone.now().strftime('%d/%m %H:%M')}] {notes}".strip()
+            if new_status == 'DELIVERED':
+                shipment.delivery_date = timezone.now()
+                shipment.order.fulfillment_status = 'DELIVERED'
+                shipment.order.order_status = 'DELIVERED'
+                shipment.order.delivered_at = timezone.now()
+                shipment.order.save(update_fields=['fulfillment_status', 'order_status', 'delivered_at', 'updated_at'])
+            elif new_status in ['DISPATCHED', 'IN_TRANSIT', 'OUT_FOR_DELIVERY']:
+                shipment.order.order_status = 'SHIPPED'
+                shipment.order.save(update_fields=['order_status', 'updated_at'])
+
+            shipment.save()
+
+            OrderStatusHistory.objects.create(
+                order=shipment.order,
+                status=new_status,
+                comment=notes or f"Suivi colis ({shipment.tracking_number}) : {new_status}",
+                changed_by=request.user,
+            )
+
+        return Response({
+            'message': f"Statut du colis {shipment.tracking_number} actualisé vers '{new_status}'.",
+            'shipment': AdminShipmentSerializer(shipment).data,
+        }, status=status.HTTP_200_OK)
+
+
+# ============================================================================
+# 8. PAYMENT RECONCILIATION & REPORTS
+# ============================================================================
 
 class AdminPaymentViewSet(viewsets.ReadOnlyModelViewSet):
     """
@@ -473,44 +829,215 @@ class AdminImageUploadView(views.APIView):
 
 class AdminReportsView(views.APIView):
     """
-    Financial reports, sales by region and fulfillment metrics in FCFA.
+    Comprehensive database-backed analytics: daily/weekly/monthly/annual revenue,
+    best-selling products, categories, customer growth, payment methods, and inventory performance.
     """
     permission_classes = [CanViewReports]
 
     def get(self, request):
-        # 1. Total sales and average order value
-        paid_orders = Order.objects.filter(payment_status='PAID')
-        total_revenue = paid_orders.aggregate(total=Sum('total_amount'))['total'] or Decimal('0')
-        order_count = paid_orders.count()
-        aov = (total_revenue / order_count) if order_count > 0 else Decimal('0')
+        period = request.query_params.get('period', 'last_30_days')
+        start_date = request.query_params.get('start_date')
+        end_date = request.query_params.get('end_date')
+        payload = build_analytics_payload(period=period, start_str=start_date, end_str=end_date)
+        return Response(payload, status=status.HTTP_200_OK)
 
-        # 2. Sales by Payment Method
-        payments_by_method = PaymentTransaction.objects.filter(
-            status='SUCCESSFUL'
-        ).values('provider').annotate(
-            total=Sum('amount'),
-            count=Count('id')
-        ).order_by('-total')
 
-        # 3. Top Destinations in Cameroon
-        sales_by_city = Order.objects.filter(payment_status='PAID').values(
-            'shipping_address__city'
-        ).annotate(
-            total=Sum('total_amount'),
-            count=Count('id')
-        ).order_by('-total')[:6]
+class AdminReportExportView(views.APIView):
+    """
+    Generates downloadable CSV or Excel (.xlsx) reports for sales, inventory,
+    products, customers, and payment transactions.
+    """
+    permission_classes = [CanViewReports]
 
+    def get(self, request):
+        report_type = request.query_params.get('report_type', 'sales')
+        export_format = (request.query_params.get('export_format') or request.query_params.get('file_format') or 'csv').strip().lower()
+        period = request.query_params.get('period', 'last_30_days')
+        start_date = request.query_params.get('start_date')
+        end_date = request.query_params.get('end_date')
+
+        try:
+            sheet_title, headers, rows = build_export_dataset(
+                report_type=report_type,
+                period=period,
+                start_str=start_date,
+                end_str=end_date,
+            )
+        except ValueError as err:
+            return Response({'error': str(err)}, status=status.HTTP_400_BAD_REQUEST)
+
+        filename = f"farel_rapport_{report_type}_{timezone.now().strftime('%Y%m%d')}"
+        if export_format in ['xlsx', 'excel']:
+            return build_xlsx_response(filename=filename, sheet_title=sheet_title, headers=headers, rows=rows)
+        return build_csv_response(filename=filename, headers=headers, rows=rows)
+
+
+# ============================================================================
+# 9. PROMOTIONS & COUPONS MANAGEMENT
+# ============================================================================
+
+class AdminCouponViewSet(viewsets.ModelViewSet):
+    """
+    Full CRUD management for percentage and fixed FCFA coupon codes.
+    """
+    permission_classes = [CanManagePromotions]
+    serializer_class = CouponSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        qs = Coupon.objects.all().order_by('-created_at')
+        is_active = self.request.query_params.get('is_active')
+        if is_active is not None and is_active != '':
+            qs = qs.filter(is_active=(is_active.lower() == 'true'))
+        search = self.request.query_params.get('search')
+        if search:
+            qs = qs.filter(Q(code__icontains=search) | Q(description__icontains=search))
+        return qs
+
+    @action(detail=True, methods=['post'], url_path='toggle-active')
+    def toggle_active(self, request, pk=None):
+        coupon = self.get_object()
+        coupon.is_active = not coupon.is_active
+        coupon.save(update_fields=['is_active', 'updated_at'])
+        state = 'activé' if coupon.is_active else 'désactivé'
         return Response({
-            'total_revenue_fcfa': total_revenue,
-            'paid_orders_count': order_count,
-            'average_order_value_fcfa': round(aov, 2),
-            'payments_by_provider': list(payments_by_method),
-            'sales_by_city': [
-                {
-                    'city': item['shipping_address__city'] or 'Douala (Showroom)',
-                    'total_fcfa': float(item['total'] or 0),
-                    'orders_count': item['count'],
-                }
-                for item in sales_by_city
-            ],
+            'message': f"Le code promo {coupon.code} a été {state}.",
+            'coupon': CouponSerializer(coupon).data,
         }, status=status.HTTP_200_OK)
+
+
+# ============================================================================
+# 10. STORE SETTINGS, STAFF & ROLES MANAGEMENT
+# ============================================================================
+
+class AdminStoreSettingsView(views.APIView):
+    """
+    Retrieves and persists database-backed global store configuration.
+    """
+    permission_classes = [CanManageSettingsAndStaff]
+
+    def get(self, request):
+        settings_obj = StoreSettings.get_solo()
+        return Response(AdminStoreSettingsSerializer(settings_obj).data, status=status.HTTP_200_OK)
+
+    def put(self, request):
+        return self._update(request, partial=False)
+
+    def patch(self, request):
+        return self._update(request, partial=True)
+
+    def _update(self, request, partial=True):
+        settings_obj = StoreSettings.get_solo()
+        serializer = AdminStoreSettingsSerializer(settings_obj, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response({
+            'message': "Paramètres de la Maison FARÉL enregistrés avec succès.",
+            'settings': serializer.data,
+        }, status=status.HTTP_200_OK)
+
+
+class AdminStaffViewSet(viewsets.ModelViewSet):
+    """
+    Staff user accounts and RBAC role assignment management.
+    """
+    permission_classes = [CanManageSettingsAndStaff]
+    serializer_class = AdminStaffSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        return User.objects.filter(
+            Q(role__in=STAFF_ROLES) | Q(is_staff=True) | Q(is_superuser=True)
+        ).order_by('role', '-created_at')
+
+    def _require_superadmin_for_mutation(self, request):
+        if not (request.user.is_superuser or request.user.role == 'SUPERADMIN'):
+            return Response(
+                {'error': "Seul le Super Administrateur peut créer ou modifier les rôles du personnel."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return None
+
+    def create(self, request, *args, **kwargs):
+        denied = self._require_superadmin_for_mutation(request)
+        if denied:
+            return denied
+        return super().create(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        denied = self._require_superadmin_for_mutation(request)
+        if denied:
+            return denied
+        return super().partial_update(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        denied = self._require_superadmin_for_mutation(request)
+        if denied:
+            return denied
+        return super().update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        denied = self._require_superadmin_for_mutation(request)
+        if denied:
+            return denied
+        staff_user = self.get_object()
+        if staff_user.id == request.user.id:
+            return Response(
+                {'error': "Vous ne pouvez pas supprimer votre propre compte administrateur."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
+
+    @action(detail=True, methods=['post'], url_path='toggle-active')
+    def toggle_active(self, request, pk=None):
+        denied = self._require_superadmin_for_mutation(request)
+        if denied:
+            return denied
+        staff_user = self.get_object()
+        if staff_user.id == request.user.id:
+            return Response(
+                {'error': "Vous ne pouvez pas désactiver votre propre session active."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        staff_user.is_active = not staff_user.is_active
+        staff_user.save(update_fields=['is_active', 'updated_at'])
+        return Response({
+            'message': f"Statut du collaborateur mis à jour ({'Actif' if staff_user.is_active else 'Désactivé'}).",
+            'staff': AdminStaffSerializer(staff_user).data,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path='roles-matrix')
+    def roles_matrix(self, request):
+        matrix = [
+            {
+                'role': 'SUPERADMIN',
+                'label': 'Super Administrateur',
+                'permissions': ['Catalogue & Catégories', 'Inventaire', 'Commandes & Livraison', 'Clients', 'Paiements & Remboursements', 'Promotions', 'Rapports & Exports', 'Paramètres & Équipe Staff'],
+            },
+            {
+                'role': 'STORE_MANAGER',
+                'label': 'Directeur de Boutique',
+                'permissions': ['Catalogue & Catégories', 'Inventaire', 'Commandes & Livraison', 'Clients', 'Paiements & Remboursements', 'Promotions', 'Rapports & Exports', 'Paramètres Boutique'],
+            },
+            {
+                'role': 'INVENTORY_MANAGER',
+                'label': 'Gestionnaire de Stock',
+                'permissions': ['Produits (Création/Édition)', 'Inventaire (Achats, Avaries, Retours, Audit)'],
+            },
+            {
+                'role': 'ORDER_MANAGER',
+                'label': 'Responsable Commandes',
+                'permissions': ['Commandes & Expéditions', 'Zones de Livraison', 'Clients', 'Paiements & Remboursements', 'Promotions'],
+            },
+            {
+                'role': 'CUSTOMER_SUPPORT',
+                'label': 'Service Client & Conciergerie',
+                'permissions': ['Consultation Catalogue & Commandes', 'Dossiers Clients & Statut', 'Modération & Réponse Avis'],
+            },
+            {
+                'role': 'FULFILLMENT_STAFF',
+                'label': 'Logistique & Expéditions',
+                'permissions': ['Commandes (Suivi & Expédition)', 'Zones & Suivi Colis'],
+            },
+        ]
+        return Response(matrix, status=status.HTTP_200_OK)

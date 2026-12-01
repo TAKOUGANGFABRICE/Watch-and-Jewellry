@@ -129,6 +129,7 @@ class CheckoutCreateSerializer(serializers.Serializer):
     shipping_address = CheckoutAddressInputSerializer(required=True)
     items = CheckoutItemSerializer(many=True, required=True)
     customer_notes = serializers.CharField(required=False, allow_blank=True)
+    coupon_code = serializers.CharField(max_length=50, required=False, allow_blank=True)
 
     def validate_customer_phone(self, value):
         norm = normalize_cameroon_phone(value)

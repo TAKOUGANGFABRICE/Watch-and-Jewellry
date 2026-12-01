@@ -47,6 +47,7 @@ LOCAL_APPS = [
     'apps.cart',
     'apps.orders',
     'apps.payments',
+    'apps.promotions',
     'apps.reviews',
     'apps.dashboard',
 ]
@@ -137,6 +138,17 @@ REST_FRAMEWORK = {
     ),
     'DEFAULT_PAGINATION_CLASS': 'apps.core.pagination.StandardResultsSetPagination',
     'PAGE_SIZE': 12,
+    'DEFAULT_THROTTLE_CLASSES': (
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle',
+        'rest_framework.throttling.ScopedRateThrottle',
+    ),
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': os.getenv('THROTTLE_ANON_RATE', '300/min'),
+        'user': os.getenv('THROTTLE_USER_RATE', '600/min'),
+        'auth': os.getenv('THROTTLE_AUTH_RATE', '30/min'),
+        'payments': os.getenv('THROTTLE_PAYMENTS_RATE', '60/min'),
+    },
     'DEFAULT_FILTER_BACKENDS': (
         'django_filters.rest_framework.DjangoFilterBackend',
         'rest_framework.filters.SearchFilter',

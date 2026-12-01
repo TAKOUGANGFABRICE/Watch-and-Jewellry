@@ -83,3 +83,58 @@ class ShippingRate(BaseModel):
     def __str__(self):
         return f"{self.city.name} - {self.get_delivery_type_display()}: {self.fee} FCFA"
 
+
+
+class DeliveryZone(BaseModel):
+    """Specific urban or regional delivery zones with configured neighbourhoods and fees."""
+    city = models.ForeignKey(City, on_delete=models.CASCADE, related_name='delivery_zones')
+    name = models.CharField(max_length=150, help_text="e.g. Douala Centre / Bonapriso / Akwa")
+    neighbourhoods = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="List of configured quarters/neighbourhoods: ['Bonapriso', 'Akwa', 'Bonanjo']"
+    )
+    delivery_fee = models.DecimalField(max_digits=10, decimal_places=2, help_text="Configured fee in FCFA")
+    estimated_days_min = models.PositiveIntegerField(default=1)
+    estimated_days_max = models.PositiveIntegerField(default=2)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        verbose_name = 'Delivery Zone'
+        verbose_name_plural = 'Delivery Zones'
+        ordering = ['city', 'name']
+
+    def __str__(self):
+        return f"{self.city.name} - {self.name} ({self.delivery_fee} FCFA)"
+
+
+class Shipment(BaseModel):
+    """Fulfillment tracking entity for dispatched customer orders."""
+    STATUS_CHOICES = (
+        ('PENDING', 'Pending Preparation'),
+        ('DISPATCHED', 'Dispatched to Carrier'),
+        ('IN_TRANSIT', 'In Transit'),
+        ('OUT_FOR_DELIVERY', 'Out for Courier Delivery'),
+        ('DELIVERED', 'Delivered to Customer'),
+        ('RETURNED', 'Returned to Showroom'),
+        ('FAILED', 'Delivery Attempt Failed'),
+    )
+
+    order = models.OneToOneField('orders.Order', on_delete=models.CASCADE, related_name='shipment')
+    tracking_number = models.CharField(max_length=100, unique=True, db_index=True)
+    carrier = models.CharField(max_length=100, help_text="e.g. Coursier Privé Douala, Buca Voyages, Touristique Express")
+    destination_city = models.CharField(max_length=100)
+    destination_quarter = models.CharField(max_length=150, blank=True)
+    destination_address = models.TextField(blank=True)
+    status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='PENDING', db_index=True)
+    dispatch_date = models.DateTimeField(null=True, blank=True)
+    delivery_date = models.DateTimeField(null=True, blank=True)
+    notes = models.TextField(blank=True, help_text="Tracking notes or driver instructions")
+
+    class Meta:
+        verbose_name = 'Shipment'
+        verbose_name_plural = 'Shipments'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.tracking_number} | {self.order.order_number} ({self.status})"

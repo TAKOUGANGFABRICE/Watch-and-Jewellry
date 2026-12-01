@@ -1,3 +1,5 @@
+from django.utils import timezone
+from django.db.models import Q
 from rest_framework import views, viewsets, status
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -36,11 +38,28 @@ class ProductReviewListCreateView(views.APIView):
 
 class AdminReviewModerationViewSet(viewsets.ModelViewSet):
     """
-    Staff review moderation queue.
+    Staff review moderation queue: view, filter, publish/hide, and respond to customer feedback.
     """
     permission_classes = [IsAdminOrStaffUser]
     serializer_class = ReviewSerializer
-    queryset = Review.objects.all().select_related('product', 'user').order_by('-created_at')
+
+    def get_queryset(self):
+        qs = Review.objects.all().select_related('product', 'user', 'responded_by').order_by('-created_at')
+        approved = self.request.query_params.get('is_approved')
+        if approved is not None and approved != '':
+            qs = qs.filter(is_approved=(approved.lower() == 'true'))
+        rating = self.request.query_params.get('rating')
+        if rating:
+            qs = qs.filter(rating=int(rating))
+        search = self.request.query_params.get('search')
+        if search:
+            qs = qs.filter(
+                Q(author_name__icontains=search) |
+                Q(title__icontains=search) |
+                Q(comment__icontains=search) |
+                Q(product__name__icontains=search)
+            )
+        return qs
 
     @action(detail=True, methods=['post'], url_path='approve')
     def approve(self, request, pk=None):
@@ -55,3 +74,21 @@ class AdminReviewModerationViewSet(viewsets.ModelViewSet):
         review.is_approved = False
         review.save(update_fields=['is_approved', 'updated_at'])
         return Response({'message': "Avis rejeté / masqué.", 'review': ReviewSerializer(review).data})
+
+    @action(detail=True, methods=['post'], url_path='respond')
+    def respond(self, request, pk=None):
+        review = self.get_object()
+        response_text = (request.data.get('admin_response') or request.data.get('response') or '').strip()
+        if not response_text:
+            return Response(
+                {'error': "Veuillez saisir un message de réponse."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        review.admin_response = response_text
+        review.responded_by = request.user
+        review.responded_at = timezone.now()
+        review.save(update_fields=['admin_response', 'responded_by', 'responded_at', 'updated_at'])
+        return Response({
+            'message': "Réponse officielle Maison FARÉL enregistrée.",
+            'review': ReviewSerializer(review).data,
+        }, status=status.HTTP_200_OK)

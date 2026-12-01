@@ -15,6 +15,7 @@ from .serializers import (
 from apps.catalog.models import ProductVariant
 from apps.inventory.models import StockRecord
 from apps.shipping.models import City, ShippingRate
+from apps.promotions.models import Coupon
 
 
 def calculate_shipping_fee(city_name: str, delivery_method: str, subtotal: Decimal) -> Decimal:
@@ -80,98 +81,115 @@ class CheckoutCreateView(views.APIView):
                 )
 
         # 2. Perform Atomic Order Creation & Inventory Reservation
-        with transaction.atomic():
-            subtotal = Decimal('0')
-            order_items_to_create = []
+        try:
+            with transaction.atomic():
+                subtotal = Decimal('0')
+                order_items_to_create = []
 
-            for item in items_data:
-                variant = variant_map[item['variant_id']]
-                qty = item['quantity']
-                unit_price = variant.price
-                line_total = unit_price * qty
-                subtotal += line_total
+                for item in items_data:
+                    variant = variant_map[item['variant_id']]
+                    qty = item['quantity']
+                    unit_price = variant.price
+                    line_total = unit_price * qty
+                    subtotal += line_total
 
-                order_items_to_create.append({
-                    'variant': variant,
-                    'product_name': variant.product.name,
-                    'variant_title': variant.title,
-                    'sku': variant.sku,
-                    'unit_price': unit_price,
-                    'quantity': qty,
-                    'total_price': line_total,
-                })
+                    order_items_to_create.append({
+                        'variant': variant,
+                        'product_name': variant.product.name,
+                        'variant_title': variant.title,
+                        'sku': variant.sku,
+                        'unit_price': unit_price,
+                        'quantity': qty,
+                        'total_price': line_total,
+                    })
 
-            shipping_fee = calculate_shipping_fee(
-                city_name=address_data.get('city', 'Douala'),
-                delivery_method=delivery_method,
-                subtotal=subtotal,
-            )
-            discount_amount = Decimal('0')
-            total_amount = subtotal + shipping_fee - discount_amount
+                shipping_fee = calculate_shipping_fee(
+                    city_name=address_data.get('city', 'Douala'),
+                    delivery_method=delivery_method,
+                    subtotal=subtotal,
+                )
+                discount_amount = Decimal('0')
+                coupon_code = (data.get('coupon_code') or '').strip().upper()
+                if coupon_code:
+                    coupon = Coupon.objects.select_for_update().filter(code=coupon_code).first()
+                    if not coupon:
+                        raise ValueError("Code promotionnel invalide.")
+                    valid_coupon, msg_coupon = coupon.validate_for_subtotal(subtotal)
+                    if not valid_coupon:
+                        raise ValueError(msg_coupon)
+                    discount_amount = coupon.compute_discount(subtotal)
+                    coupon.usage_count += 1
+                    coupon.save(update_fields=['usage_count', 'updated_at'])
 
-            user = request.user if request.user and request.user.is_authenticated else None
+                total_amount = max(Decimal('0'), subtotal + shipping_fee - discount_amount)
 
-            # Create Order
-            order = Order.objects.create(
-                user=user,
-                customer_name=data['customer_name'],
-                customer_phone=data['customer_phone'],
-                customer_email=data.get('customer_email', ''),
-                subtotal=subtotal,
-                discount_amount=discount_amount,
-                shipping_fee=shipping_fee,
-                total_amount=total_amount,
-                currency='XAF',
-                order_status='AWAITING_PAYMENT',
-                payment_status='PENDING',
-                fulfillment_status='UNFULFILLED',
-                delivery_method=delivery_method,
-                customer_notes=data.get('customer_notes', ''),
-            )
+                user = request.user if request.user and request.user.is_authenticated else None
 
-            # Create Order Items
-            for o_item in order_items_to_create:
-                OrderItem.objects.create(
-                    order=order,
-                    variant=o_item['variant'],
-                    product_name=o_item['product_name'],
-                    variant_title=o_item['variant_title'],
-                    sku=o_item['sku'],
-                    unit_price=o_item['unit_price'],
-                    quantity=o_item['quantity'],
-                    total_price=o_item['total_price'],
+                # Create Order
+                order = Order.objects.create(
+                    user=user,
+                    customer_name=data['customer_name'],
+                    customer_phone=data['customer_phone'],
+                    customer_email=data.get('customer_email', ''),
+                    subtotal=subtotal,
+                    discount_amount=discount_amount,
+                    shipping_fee=shipping_fee,
+                    total_amount=total_amount,
+                    currency='XAF',
+                    order_status='AWAITING_PAYMENT',
+                    payment_status='PENDING',
+                    fulfillment_status='UNFULFILLED',
+                    delivery_method=delivery_method,
+                    customer_notes=data.get('customer_notes', ''),
                 )
 
-                # Reserve stock atomically
-                variant = o_item['variant']
-                if hasattr(variant, 'stock_record'):
-                    variant.stock_record.reserve(
+                # Create Order Items & Reserve Stock atomically (row-level select_for_update)
+                for o_item in order_items_to_create:
+                    variant = o_item['variant']
+                    stock_record = getattr(variant, 'stock_record', None)
+                    if not stock_record or not stock_record.reserve(
                         qty=o_item['quantity'],
                         reason=f"Réservation pour commande {order.order_number}",
                         actor=user,
+                    ):
+                        raise ValueError(
+                            f"Stock insuffisant pour '{variant.product.name} ({variant.title})' lors de la validation finale."
+                        )
+
+                    OrderItem.objects.create(
+                        order=order,
+                        variant=variant,
+                        product_name=o_item['product_name'],
+                        variant_title=o_item['variant_title'],
+                        sku=o_item['sku'],
+                        unit_price=o_item['unit_price'],
+                        quantity=o_item['quantity'],
+                        total_price=o_item['total_price'],
                     )
 
-            # Create Snapshot Address
-            OrderAddress.objects.create(
-                order=order,
-                recipient_name=address_data['recipient_name'],
-                primary_phone=address_data['primary_phone'],
-                backup_phone=address_data.get('backup_phone', ''),
-                region=address_data.get('region', 'Littoral'),
-                city=address_data['city'],
-                neighborhood=address_data['neighborhood'],
-                landmark=address_data.get('landmark', ''),
-                additional_instructions=address_data.get('additional_instructions', ''),
-                agency_name=address_data.get('agency_name', ''),
-            )
+                # Create Snapshot Address
+                OrderAddress.objects.create(
+                    order=order,
+                    recipient_name=address_data['recipient_name'],
+                    primary_phone=address_data['primary_phone'],
+                    backup_phone=address_data.get('backup_phone', ''),
+                    region=address_data.get('region', 'Littoral'),
+                    city=address_data['city'],
+                    neighborhood=address_data['neighborhood'],
+                    landmark=address_data.get('landmark', ''),
+                    additional_instructions=address_data.get('additional_instructions', ''),
+                    agency_name=address_data.get('agency_name', ''),
+                )
 
-            # Audit History
-            OrderStatusHistory.objects.create(
-                order=order,
-                status='AWAITING_PAYMENT',
-                comment="Commande créée par le client. En attente de validation du paiement.",
-                changed_by=user,
-            )
+                # Audit History
+                OrderStatusHistory.objects.create(
+                    order=order,
+                    status='AWAITING_PAYMENT',
+                    comment="Commande créée par le client. En attente de validation du paiement.",
+                    changed_by=user,
+                )
+        except ValueError as stock_err:
+            return Response({'error': str(stock_err)}, status=status.HTTP_400_BAD_REQUEST)
 
         return Response(
             {

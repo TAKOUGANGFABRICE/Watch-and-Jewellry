@@ -54,6 +54,11 @@ class Order(BaseModel):
     fulfillment_status = models.CharField(max_length=30, choices=FULFILLMENT_STATUS_CHOICES, default='UNFULFILLED', db_index=True)
     delivery_method = models.CharField(max_length=30, choices=DELIVERY_METHOD_CHOICES, default='DOORSTEP_EXPRESS')
     customer_notes = models.TextField(blank=True)
+    internal_notes = models.TextField(blank=True, help_text="Staff private audit comments & tracking notes")
+    carrier_name = models.CharField(max_length=100, blank=True, help_text="e.g. Coursier Privé, Buca Voyages, Touristique Express")
+    tracking_number = models.CharField(max_length=100, blank=True, db_index=True)
+    shipped_at = models.DateTimeField(null=True, blank=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         verbose_name = 'Order'

@@ -250,3 +250,85 @@
   background-color: rgba(237, 108, 2, 0.12);
   color: #c76500;
 }
+
+/* Charts and Visual Analytics */
+.chartsGrid {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: var(--space-lg);
+  margin-bottom: var(--space-2xl);
+}
+
+.chartCard {
+  background-color: var(--color-white);
+  border: 1px solid var(--color-border-grey);
+  border-radius: var(--radius-xs);
+  padding: var(--space-lg);
+  display: flex;
+  flex-direction: column;
+}
+
+.chartHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: var(--space-md);
+}
+
+.chartTitle {
+  font-family: var(--font-serif);
+  font-size: 1.1rem;
+  color: var(--color-charcoal);
+  margin: 0;
+}
+
+.chartSubtitle {
+  font-size: 0.78rem;
+  color: var(--color-muted-grey);
+}
+
+.grid2Col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-lg);
+  margin-bottom: var(--space-2xl);
+}
+
+.statusBarWrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 10px 0;
+}
+
+.statusBarItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.statusBarMeta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+
+.statusBarTrack {
+  height: 8px;
+  background-color: #EFEFEF;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.statusBarFill {
+  height: 100%;
+  border-radius: 4px;
+  transition: width 0.6s ease;
+}
+
+@media (max-width: 1024px) {
+  .chartsGrid, .grid2Col {
+    grid-template-columns: 1fr;
+  }
+}

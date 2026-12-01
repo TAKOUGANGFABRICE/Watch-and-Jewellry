@@ -90,6 +90,9 @@
   padding: var(--space-md);
   border-top: 1px solid #333333;
   background-color: #1A1A1A;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .backToStore {
@@ -98,11 +101,29 @@
   gap: 8px;
   font-size: 0.8rem;
   color: var(--color-champagne-gold);
-  transition: color var(--transition-fast);
+  text-decoration: none;
+  transition: opacity var(--transition-fast);
 }
 
 .backToStore:hover {
-  text-decoration: underline;
+  opacity: 0.8;
+}
+
+.logoutBtn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  color: #B5B5B5;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+  transition: color var(--transition-fast);
+}
+
+.logoutBtn:hover {
+  color: var(--color-error);
 }
 
 /* Main Area */

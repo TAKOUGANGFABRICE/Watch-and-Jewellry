@@ -3,30 +3,62 @@ from rest_framework import views, status
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny
 
-from .models import City, DeliveryHub, ShippingRate
+from .models import City, DeliveryHub, ShippingRate, DeliveryZone
 from .serializers import CitySerializer, DeliveryHubSerializer, ShippingRateSerializer
+
+
+def find_matching_delivery_zone(city_name: str, neighborhood: str = ''):
+    """
+    Matches an active DeliveryZone for the given city and optional neighborhood.
+    Does not assume unconfigured neighborhoods are deliverable.
+    """
+    active_zones = DeliveryZone.objects.filter(
+        is_active=True,
+        city__name__iexact=city_name.strip(),
+    ).select_related('city')
+
+    if not active_zones.exists():
+        return None
+
+    if not neighborhood:
+        return active_zones.first()
+
+    neigh_lower = neighborhood.strip().lower()
+    for zone in active_zones:
+        configured = [str(n).strip().lower() for n in (zone.neighbourhoods or [])]
+        if neigh_lower in configured:
+            return zone
+    return None
 
 
 class ShippingOptionsView(views.APIView):
     """
-    Returns available Cameroon delivery options, pickup hubs, and rate tiers.
+    Returns available Cameroon delivery options, configured delivery zones, pickup hubs, and rate tiers.
     """
     permission_classes = [AllowAny]
 
     def get(self, request):
         cities = City.objects.all().select_related('region')
         hubs = DeliveryHub.objects.filter(is_active=True).select_related('city')
-        rates = ShippingRate.objects.all().select_related('city')
+        zones = DeliveryZone.objects.filter(is_active=True).select_related('city')
 
-        # Fallback realistic Cameroon defaults if database hasn't seeded shipping yet
         cities_data = CitySerializer(cities, many=True).data if cities.exists() else [
             {'id': 'douala', 'name': 'Douala', 'region_name': 'Littoral', 'is_major_hub': True},
             {'id': 'yaounde', 'name': 'Yaoundé', 'region_name': 'Centre', 'is_major_hub': True},
-            {'id': 'bafoussam', 'name': 'Bafoussam', 'region_name': 'Ouest', 'is_major_hub': False},
-            {'id': 'garoua', 'name': 'Garoua', 'region_name': 'Nord', 'is_major_hub': False},
-            {'id': 'kribi', 'name': 'Kribi', 'region_name': 'Sud', 'is_major_hub': False},
-            {'id': 'limbe', 'name': 'Limbé', 'region_name': 'Sud-Ouest', 'is_major_hub': False},
-            {'id': 'bamenda', 'name': 'Bamenda', 'region_name': 'Nord-Ouest', 'is_major_hub': False},
+            {'id': 'buea', 'name': 'Buea', 'region_name': 'Sud-Ouest', 'is_major_hub': False},
+        ]
+
+        zones_data = [
+            {
+                'id': str(z.id),
+                'city_name': z.city.name,
+                'name': z.name,
+                'neighbourhoods': z.neighbourhoods or [],
+                'delivery_fee': z.delivery_fee,
+                'estimated_days_min': z.estimated_days_min,
+                'estimated_days_max': z.estimated_days_max,
+            }
+            for z in zones
         ]
 
         delivery_methods = [
@@ -66,6 +98,7 @@ class ShippingOptionsView(views.APIView):
         return Response(
             {
                 'cities': cities_data,
+                'delivery_zones': zones_data,
                 'delivery_methods': delivery_methods,
                 'pickup_agencies': pickup_agencies,
                 'free_shipping_threshold': 150000,
@@ -76,13 +109,30 @@ class ShippingOptionsView(views.APIView):
 
 
 class CalculateShippingFeeView(views.APIView):
-    """Calculates shipping fee for given city, delivery method and cart subtotal."""
+    """Calculates shipping fee for given city, neighborhood, delivery method and cart subtotal."""
     permission_classes = [AllowAny]
 
     def post(self, request):
         city = request.data.get('city', 'Douala')
+        neighborhood = request.data.get('neighborhood', '')
         method = request.data.get('delivery_method', 'DOORSTEP_EXPRESS')
         subtotal = Decimal(str(request.data.get('subtotal', 0)))
+
+        has_configured_zones = DeliveryZone.objects.filter(is_active=True).exists()
+        matched_zone = None
+        if method == 'DOORSTEP_EXPRESS' and has_configured_zones and neighborhood:
+            matched_zone = find_matching_delivery_zone(city, neighborhood)
+            if not matched_zone:
+                return Response(
+                    {
+                        'is_deliverable': False,
+                        'error': (
+                            f"La zone '{neighborhood}' à {city} n'est pas encore configurée pour la livraison à domicile. "
+                            "Veuillez sélectionner un quartier desservi ou opter pour le retrait en agence/showroom."
+                        ),
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         if method == 'SHOWROOM_COLLECTION':
             fee = Decimal('0')
@@ -90,6 +140,9 @@ class CalculateShippingFeeView(views.APIView):
         elif subtotal >= Decimal('150000'):
             fee = Decimal('0')
             reason = "Livraison offerte dès 150 000 FCFA d'achats."
+        elif matched_zone:
+            fee = matched_zone.delivery_fee
+            reason = f"Tarif configuré — {matched_zone.name}."
         else:
             city_lower = city.lower().strip()
             if 'douala' in city_lower:
@@ -103,7 +156,10 @@ class CalculateShippingFeeView(views.APIView):
                 reason = "Expédition interurbaine sécurisée."
 
         return Response({
+            'is_deliverable': True,
             'city': city,
+            'neighborhood': neighborhood,
+            'zone_name': matched_zone.name if matched_zone else None,
             'delivery_method': method,
             'subtotal': subtotal,
             'shipping_fee': fee,

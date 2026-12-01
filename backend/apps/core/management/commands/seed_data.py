@@ -6,7 +6,9 @@ from django.db import transaction
 from apps.accounts.models import Address
 from apps.catalog.models import Department, Category, Product, ProductVariant, ProductImage
 from apps.inventory.models import StockRecord
-from apps.shipping.models import Region, City, DeliveryHub, ShippingRate
+from apps.core.models import StoreSettings
+from apps.promotions.models import Coupon
+from apps.shipping.models import Region, City, DeliveryHub, ShippingRate, DeliveryZone
 
 User = get_user_model()
 
@@ -102,6 +104,7 @@ class Command(BaseCommand):
         cities_data = [
             ('Douala', created_regions['Littoral'], True),
             ('Yaoundé', created_regions['Centre'], True),
+            ('Buea', created_regions['Sud-Ouest'], False),
             ('Bafoussam', created_regions['Ouest'], False),
             ('Kribi', created_regions['Sud'], False),
             ('Limbe', created_regions['Sud-Ouest'], False),
@@ -111,6 +114,46 @@ class Command(BaseCommand):
         for c_name, reg_obj, is_hub in cities_data:
             city, _ = City.objects.get_or_create(region=reg_obj, name=c_name, defaults={'is_major_hub': is_hub})
             created_cities[c_name] = city
+
+        # Configured Delivery Zones (Douala, Yaoundé, Buea)
+        zones_seed = [
+            (
+                created_cities['Douala'],
+                'Douala Centre & Résidentiel VIP',
+                ['Bonapriso', 'Akwa', 'Bonanjo', 'Deido', 'Bali', 'Makepe', 'Denver', 'Bonamoussadi'],
+                Decimal('2000.00'),
+                1,
+                2,
+            ),
+            (
+                created_cities['Yaoundé'],
+                'Yaoundé Centre & Ambassades',
+                ['Bastos', 'Mvan', 'Omnisports', 'Golfe', 'Hippodrome', 'Santa Barbara', 'Nlongkak'],
+                Decimal('3500.00'),
+                1,
+                3,
+            ),
+            (
+                created_cities['Buea'],
+                'Buea & Région Sud-Ouest',
+                ['Molyko', 'Clerks Quarters', 'Bokwango', 'Federal Quarters', 'Great Soppo'],
+                Decimal('4000.00'),
+                2,
+                4,
+            ),
+        ]
+        for z_city, z_name, z_quarters, z_fee, z_min, z_max in zones_seed:
+            DeliveryZone.objects.get_or_create(
+                city=z_city,
+                name=z_name,
+                defaults={
+                    'neighbourhoods': z_quarters,
+                    'delivery_fee': z_fee,
+                    'estimated_days_min': z_min,
+                    'estimated_days_max': z_max,
+                    'is_active': True,
+                }
+            )
 
         # Delivery Hubs (Agencies)
         hubs_data = [
@@ -392,6 +435,32 @@ class Command(BaseCommand):
         StockRecord.objects.get_or_create(
             variant=v4_1,
             defaults={'quantity_available': 5, 'quantity_reserved': 0, 'low_stock_threshold': 1}
+        )
+
+        # 5. Store Settings & Initial Promotions
+        StoreSettings.get_solo()
+        Coupon.objects.get_or_create(
+            code='FARELVIP10',
+            defaults={
+                'description': 'Remise privilégiée de 10% pour les membres Maison FARÉL',
+                'discount_type': 'PERCENTAGE',
+                'discount_value': Decimal('10.00'),
+                'minimum_order_value': Decimal('300000.00'),
+                'maximum_discount': Decimal('150000.00'),
+                'usage_limit': 100,
+                'is_active': True,
+            }
+        )
+        Coupon.objects.get_or_create(
+            code='PRESTIGE50K',
+            defaults={
+                'description': 'Chèque privilège de 50 000 FCFA dès 1 000 000 FCFA d\'achats',
+                'discount_type': 'FIXED_AMOUNT',
+                'discount_value': Decimal('50000.00'),
+                'minimum_order_value': Decimal('1000000.00'),
+                'usage_limit': 50,
+                'is_active': True,
+            }
         )
 
         self.stdout.write(self.style.SUCCESS("==> FARÉL Database seeded successfully!"))

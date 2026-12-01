@@ -1,4 +1,4 @@
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 from rest_framework import status
 from apps.accounts.models import User, Address
@@ -143,16 +143,25 @@ class AccountAuthenticationTests(TestCase):
         }, format='json')
         self.assertEqual(fail_res.status_code, status.HTTP_400_BAD_REQUEST)
 
-        # Password reset request
-        reset_req = self.client.post('/api/v1/auth/password-reset/request/', {
-            'identifier': "nicolas.song@farel.cm",
-        }, format='json')
-        self.assertEqual(reset_req.status_code, status.HTTP_200_OK)
-        self.assertIn('dev_debug', reset_req.data)
+        # In production mode (DEBUG=False), password reset never leaks tokens in API response
+        with override_settings(DEBUG=False):
+            prod_req = self.client.post('/api/v1/auth/password-reset/request/', {
+                'identifier': "nicolas.song@farel.cm",
+            }, format='json')
+            self.assertEqual(prod_req.status_code, status.HTTP_200_OK)
+            self.assertNotIn('dev_debug', prod_req.data)
 
-        debug_info = reset_req.data['dev_debug']
-        uidb64 = debug_info['uidb64']
-        token = debug_info['token']
+        # Password reset request in DEBUG mode exposes dev_debug
+        with override_settings(DEBUG=True):
+            reset_req = self.client.post('/api/v1/auth/password-reset/request/', {
+                'identifier': "nicolas.song@farel.cm",
+            }, format='json')
+            self.assertEqual(reset_req.status_code, status.HTTP_200_OK)
+            self.assertIn('dev_debug', reset_req.data)
+
+            debug_info = reset_req.data['dev_debug']
+            uidb64 = debug_info['uidb64']
+            token = debug_info['token']
 
         # Confirm password reset
         confirm_res = self.client.post('/api/v1/auth/password-reset/confirm/', {

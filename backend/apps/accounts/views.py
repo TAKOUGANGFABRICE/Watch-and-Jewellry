@@ -167,11 +167,11 @@ class PasswordResetRequestView(APIView):
             'message': "Si un compte FARÉL correspond à ces coordonnées, des instructions de réinitialisation vous ont été transmises.",
         }
 
-        if user:
+        if user and settings.DEBUG:
             token = default_token_generator.make_token(user)
             uidb64 = urlsafe_base64_encode(force_bytes(user.pk))
 
-            # Expose token in dev/testing for seamless workflow verification
+            # Expose token ONLY in DEBUG/development mode for local workflow verification
             response_data['dev_debug'] = {
                 'uidb64': uidb64,
                 'token': token,

@@ -1,11 +1,14 @@
 import logging
 import uuid
 from decimal import Decimal
+from django.conf import settings
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from rest_framework import status, views
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny, IsAuthenticated
+
+from apps.dashboard.permissions import CanManagePayments
 
 from .models import PaymentTransaction, Refund, PaymentWebhookLog
 from .serializers import (
@@ -216,11 +219,15 @@ class WebhookPaymentView(views.APIView):
         except Exception:
             payload = {}
 
+        sanitized_headers = {
+            k: ('***REDACTED***' if k.lower() in ['authorization', 'cookie'] else v)
+            for k, v in headers.items()
+        }
         log_entry = PaymentWebhookLog.objects.create(
             provider=provider_code,
             event_type=payload.get('event', payload.get('type', 'webhook_event')),
             payload=payload,
-            headers=headers,
+            headers=sanitized_headers,
             is_verified=is_verified,
         )
 
@@ -282,10 +289,16 @@ class SimulatePaymentSuccessView(views.APIView):
     """
     Dedicated development & staging endpoint to simulate customer entering their USSD PIN
     (e.g. MTN MoMo or Orange Money) and instantly confirm the transaction.
+    Strictly disabled when DEBUG=False.
     """
     permission_classes = [AllowAny]
 
     def post(self, request, transaction_ref):
+        if not settings.DEBUG:
+            return Response(
+                {'error': "La simulation de paiement est strictement désactivée en mode production."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         tx = get_object_or_404(PaymentTransaction, transaction_reference=transaction_ref)
         order = tx.order
 
@@ -328,8 +341,8 @@ class SimulatePaymentSuccessView(views.APIView):
 
 
 class RefundCreateView(views.APIView):
-    """Creates a refund record and invokes provider refund logic."""
-    permission_classes = [IsAuthenticated]
+    """Creates a refund record and invokes provider refund logic (staff only)."""
+    permission_classes = [CanManagePayments]
 
     def post(self, request):
         serializer = RefundSerializer(data=request.data)
